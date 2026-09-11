@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         GitHub - Open with Visual Studio Code
-// @version      0.0.5
+// @version      0.0.6
 // @description  Adds an "Open with Visual Studio Code" action to GitHub repo pages that clones the repo via the vscode:// protocol.
 // @icon         https://github.com/favicon.ico
 // @match        https://github.com/*/*
@@ -14,18 +14,16 @@
   "use strict";
 
   /**
-   * Returns "OWNER/REPO" using GitHub's own meta tag when available.
-   * This is more robust than parsing the pathname alone.
+   * Returns "OWNER/REPO", keeping GitHub's canonical casing when its metadata
+   * matches the current path. Metadata can lag behind client-side navigation.
    */
   function getRepoNwo() {
-    // GitHub sets this meta on repo pages (and many subpages within a repo).
-    const meta = document.querySelector('meta[name="octolytics-dimension-repository_nwo"]');
-    if (meta && meta.content && meta.content.includes("/")) {
-      return meta.content.trim();
+    let parts;
+    try {
+      parts = window.location.pathname.split("/").filter(Boolean).slice(0, 2).map(decodeURIComponent);
+    } catch {
+      return null;
     }
-
-    // Fallback: read the og:url or current pathname — /OWNER/REPO/...
-    const parts = window.location.pathname.split("/").filter(Boolean);
     if (parts.length >= 2) {
       const owner = parts[0];
       const repo = parts[1];
@@ -36,8 +34,11 @@
         "orgs", "pricing", "pulls", "search", "settings", "signup",
         "sponsors", "topics", "trending",
       ]);
-      if (!blockedOwners.has(owner)) {
-        return `${owner}/${repo}`;
+      const repoNwo = `${owner}/${repo}`;
+      if (!blockedOwners.has(owner.toLowerCase()) && /^[\w-]+\/[\w.-]+$/.test(repoNwo)) {
+        const meta = document.querySelector('meta[name="octolytics-dimension-repository_nwo"]');
+        const canonicalNwo = meta?.content.trim();
+        return canonicalNwo?.toLowerCase() === repoNwo.toLowerCase() ? canonicalNwo : repoNwo;
       }
     }
 
@@ -72,18 +73,22 @@
   }
 
   function onVsCodeActionClick(event) {
-    event.preventDefault();
-    const target = event.currentTarget;
+    const target = event.target;
     if (!(target instanceof Element)) {
       return;
     }
 
-    const vscodeUrl = target.getAttribute("data-tf-vscode-url");
-    if (!vscodeUrl) {
+    const trigger = target.closest('[data-tf-open-vscode-trigger="1"]');
+    if (!trigger) {
       return;
     }
 
-    openProtocolUrl(vscodeUrl);
+    event.preventDefault();
+    // Resolve at click time too, in case a cached menu outlives its repository.
+    const repoNwo = getRepoNwo();
+    if (repoNwo) {
+      openProtocolUrl(buildVsCodeUrl(buildSshCloneUrl(repoNwo)));
+    }
   }
 
   function getActionItemLabel(item) {
@@ -100,8 +105,17 @@
   }
 
   function isCodeActionList(list) {
-    const labels = Array.from(list.querySelectorAll(":scope > li")).map(getActionItemLabel);
-    return labels.includes("Download ZIP") && labels.some((label) => label.startsWith("Open with "));
+    const downloadZipItem = findListItemByLabel(list, "Download ZIP");
+    if (!downloadZipItem) {
+      return false;
+    }
+    // Desktop/Visual Studio actions are not present in every GitHub menu.
+    return (
+      Boolean(downloadZipItem.querySelector('a[href*="/archive/"]')) ||
+      Array.from(list.querySelectorAll(":scope > li")).some(
+        (item) => getActionItemLabel(item).startsWith("Open with ")
+      )
+    );
   }
 
   function findCodeActionLists() {
@@ -118,9 +132,16 @@
   }
 
   function sanitizeClonedItem(item) {
-    item.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
-    item.querySelectorAll("[aria-labelledby]").forEach((el) => el.removeAttribute("aria-labelledby"));
-    item.querySelectorAll("[aria-describedby]").forEach((el) => el.removeAttribute("aria-describedby"));
+    for (const el of [item, ...item.querySelectorAll("*")]) {
+      for (const name of el.getAttributeNames()) {
+        if (
+          ["id", "aria-label", "aria-labelledby", "aria-describedby"].includes(name) ||
+          name.startsWith("on") || name.startsWith("data-hydro-click")
+        ) {
+          el.removeAttribute(name);
+        }
+      }
+    }
   }
 
   function normalizeInteractiveElement(item) {
@@ -134,7 +155,7 @@
       button.className = interactive.className;
       button.type = "button";
       for (const name of interactive.getAttributeNames()) {
-        if (name === "class" || name === "href" || name === "id" || name === "aria-labelledby") {
+        if (["class", "href", "download", "target", "rel"].includes(name)) {
           continue;
         }
         const value = interactive.getAttribute(name);
@@ -242,31 +263,17 @@
     }
   }
 
-  function updateVsCodeActionItem(item, list, vscodeUrl, sshUrl) {
-    sanitizeClonedItem(item);
-    setVsCodeLeadingVisual(item, list);
-
-    const interactive = normalizeInteractiveElement(item);
+  function updateVsCodeActionItem(item, vscodeUrl, sshUrl) {
+    const interactive = item.querySelector('[data-tf-open-vscode-trigger="1"]');
     if (!interactive) {
       return false;
     }
 
-    // Reset any previously attached listeners to avoid stale repo URLs on navigation.
-    const freshInteractive = interactive.cloneNode(true);
-    interactive.replaceWith(freshInteractive);
-
-    freshInteractive.setAttribute("type", "button");
-    freshInteractive.removeAttribute("href");
-    freshInteractive.setAttribute("data-tf-open-vscode-trigger", "1");
-    freshInteractive.setAttribute("data-tf-vscode-url", vscodeUrl);
-    freshInteractive.title = `Clone in Visual Studio Code\n${sshUrl}`;
-    freshInteractive.addEventListener("click", onVsCodeActionClick);
-
-    const label = item.querySelector('span[class*="ItemLabel"]');
-    if (label) {
-      label.textContent = "Open with Visual Studio Code";
-    } else {
-      freshInteractive.textContent = "Open with Visual Studio Code";
+    // Leave the DOM untouched on repeat scans: replacing the button loses focus
+    // and feeds mutations back into the observer that scheduled this update.
+    if (interactive.getAttribute("data-tf-vscode-url") !== vscodeUrl) {
+      interactive.setAttribute("data-tf-vscode-url", vscodeUrl);
+      interactive.title = `Clone in Visual Studio Code\n${sshUrl}`;
     }
 
     return true;
@@ -275,17 +282,31 @@
   function createVsCodeActionItem(list, vscodeUrl, sshUrl) {
     const templateItem =
       findListItemByLabel(list, "Open with Visual Studio") ||
-      findListItemByLabel(list, "Open with GitHub Desktop");
+      findListItemByLabel(list, "Open with GitHub Desktop") ||
+      findListItemByLabel(list, "Download ZIP");
     if (!templateItem) {
       return null;
     }
 
     const item = templateItem.cloneNode(true);
+    sanitizeClonedItem(item);
     item.setAttribute("data-tf-open-vscode", "1");
 
-    if (!updateVsCodeActionItem(item, list, vscodeUrl, sshUrl)) {
+    const interactive = normalizeInteractiveElement(item);
+    if (!interactive) {
       return null;
     }
+    interactive.setAttribute("type", "button");
+    interactive.setAttribute("data-tf-open-vscode-trigger", "1");
+
+    const label = item.querySelector('span[class*="ItemLabel"]');
+    if (label) {
+      label.textContent = "Open with Visual Studio Code";
+    } else {
+      interactive.textContent = "Open with Visual Studio Code";
+    }
+    setVsCodeLeadingVisual(item, list);
+    updateVsCodeActionItem(item, vscodeUrl, sshUrl);
 
     return item;
   }
@@ -303,7 +324,7 @@
     for (const list of findCodeActionLists()) {
       const existing = list.querySelector('[data-tf-open-vscode="1"]');
       if (existing) {
-        updateVsCodeActionItem(existing, list, vscodeUrl, sshUrl);
+        updateVsCodeActionItem(existing, vscodeUrl, sshUrl);
         continue;
       }
 
@@ -387,29 +408,29 @@
       openObserverTimer = window.setTimeout(stopOpenObserver, durationMs);
     };
 
-    const scheduleOpenBurst = () => {
+    const watchCodeMenu = () => {
       scheduleInject();
       startOpenObserver();
-      const delays = [50, 150, 350, 700, 1200];
-      for (const delay of delays) {
-        setTimeout(scheduleInject, delay);
-      }
     };
 
     scheduleInject();
+
+    // Delegation also handles buttons restored from GitHub's cached DOM, where
+    // listeners attached directly to cloned buttons would be lost.
+    document.addEventListener("click", onVsCodeActionClick);
 
     // When GitHub toggles existing popovers without adding nodes, run once after click.
     document.addEventListener(
       "click",
       (event) => {
         if (isLikelyCodeTrigger(event)) {
-          scheduleOpenBurst();
+          watchCodeMenu();
         }
       },
       true
     );
 
-    document.addEventListener("turbo:render", scheduleOpenBurst);
+    document.addEventListener("turbo:render", watchCodeMenu);
   }
 
   start();
