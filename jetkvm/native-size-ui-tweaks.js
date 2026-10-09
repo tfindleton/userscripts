@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JetKVM Native Size and UI Tweaks
 // @namespace    https://jetkvm.com/
-// @version      1.0.0
+// @version      1.0.1
 // @description  Sharp 1:1 video, Fit/Stretch, hide UI, movable controls, and a native-sized popup.
 // @match        http://10.0.0.195/*
 // @match        https://10.0.0.195/*
@@ -284,10 +284,10 @@
 
         const body = toolbarRoot.getElementById('jkt-toolbar-body');
         body.hidden = settings.collapsed;
+        setClass(toolbarRoot.querySelector('.panel'), 'collapsed', settings.collapsed);
         const collapse = toolbarRoot.getElementById('jkt-collapse');
-        collapse.textContent = settings.collapsed ? '+' : '−';
-        collapse.title = settings.collapsed ? 'Expand controls' : 'Collapse controls';
-        collapse.setAttribute('aria-label', collapse.title);
+        collapse.title = settings.collapsed ? 'Open JetKVM Tweaks (drag to move)' : 'Collapse controls';
+        collapse.setAttribute('aria-label', settings.collapsed ? 'Open JetKVM Tweaks' : collapse.title);
         collapse.setAttribute('aria-expanded', String(!settings.collapsed));
     }
 
@@ -473,9 +473,36 @@
                     outline-offset: 1px;
                 }
                 #jkt-collapse {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
                     flex: none;
                     width: 23px;
                     padding: 2px;
+                }
+                .restore-icon { display: none; }
+                .panel.collapsed {
+                    width: 36px;
+                    padding: 0;
+                }
+                .collapsed .header { gap: 0; }
+                .collapsed .toolbar-title,
+                .collapsed .collapse-symbol { display: none; }
+                .collapsed #jkt-collapse {
+                    width: 34px;
+                    height: 34px;
+                    padding: 7px;
+                    border: 0;
+                    border-radius: 7px;
+                    background: transparent;
+                    cursor: grab;
+                }
+                .collapsed #jkt-collapse:hover { background: #334155; }
+                .collapsed #jkt-collapse:active { cursor: grabbing; }
+                .collapsed .restore-icon {
+                    display: block;
+                    width: 18px;
+                    height: 18px;
                 }
                 .status {
                     padding-top: 8px;
@@ -491,8 +518,14 @@
             </style>
             <div class="panel">
                 <div class="header" id="jkt-drag-handle">
-                    <span>JetKVM Tweaks</span>
-                    <button type="button" id="jkt-collapse" aria-controls="jkt-toolbar-body" title="Collapse controls">−</button>
+                    <span class="toolbar-title">JetKVM Tweaks</span>
+                    <button type="button" id="jkt-collapse" aria-controls="jkt-toolbar-body" title="Collapse controls">
+                        <span class="collapse-symbol" aria-hidden="true">−</span>
+                        <svg class="restore-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                            <rect x="3" y="4" width="18" height="13" rx="2"></rect>
+                            <path d="M12 17v4M8 21h8"></path>
+                        </svg>
+                    </button>
                 </div>
                 <div id="jkt-toolbar-body">
                     <div class="controls" role="group" aria-label="Video scaling">
@@ -512,6 +545,7 @@
 
         document.body.appendChild(toolbar);
 
+        let suppressClick = false;
         toolbarRoot.addEventListener('click', event => {
             const button = event.target.closest('button');
             if (!button) {
@@ -519,6 +553,14 @@
             }
 
             event.stopPropagation();
+
+            // A drag can end with a click; keep the icon collapsed in that case.
+            if (suppressClick && event.detail > 0) {
+                suppressClick = false;
+                event.preventDefault();
+                return;
+            }
+            suppressClick = false;
 
             if (button.dataset.mode) {
                 setMode(button.dataset.mode);
@@ -538,28 +580,38 @@
         let drag = null;
 
         dragHandle.addEventListener('pointerdown', event => {
-            if (event.button !== 0 || event.target.closest('button')) {
+            const button = event.target.closest('button');
+            if (event.button !== 0 || drag || (button && !settings.collapsed)) {
                 return;
             }
 
+            suppressClick = false;
             const rect = toolbar.getBoundingClientRect();
             drag = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
                 offsetX: event.clientX - rect.left,
                 offsetY: event.clientY - rect.top,
+                moved: false,
             };
 
-            toolbar.style.left = `${rect.left}px`;
-            toolbar.style.top = `${rect.top}px`;
-            toolbar.style.right = 'auto';
-            toolbar.style.bottom = 'auto';
-            dragHandle.setPointerCapture(event.pointerId);
-            event.preventDefault();
+            // Capture on the icon itself so a normal click still opens it.
+            (button || dragHandle).setPointerCapture(event.pointerId);
+            if (!button) {
+                event.preventDefault();
+            }
         });
 
         dragHandle.addEventListener('pointermove', event => {
-            if (!drag) {
+            if (!drag || event.pointerId !== drag.pointerId) {
                 return;
             }
+
+            if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) {
+                return;
+            }
+            drag.moved = true;
 
             const rect = toolbar.getBoundingClientRect();
             const x = Math.max(
@@ -573,14 +625,22 @@
 
             toolbar.style.left = `${x}px`;
             toolbar.style.top = `${y}px`;
+            toolbar.style.right = 'auto';
+            toolbar.style.bottom = 'auto';
         });
 
-        function finishDrag() {
-            if (!drag) {
+        function finishDrag(event) {
+            if (!drag || event.pointerId !== drag.pointerId) {
                 return;
             }
 
+            const moved = drag.moved;
             drag = null;
+            if (!moved) {
+                return;
+            }
+
+            suppressClick = settings.collapsed;
             settings.position = {
                 x: Number.parseFloat(toolbar.style.left),
                 y: Number.parseFloat(toolbar.style.top),
