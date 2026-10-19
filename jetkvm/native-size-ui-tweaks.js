@@ -3,8 +3,8 @@
 // @namespace    https://jetkvm.com/
 // @version      1.0.1
 // @description  Sharp 1:1 video, Fit/Stretch, hide UI, movable controls, and a native-sized popup.
-// @match        http://10.0.0.195/*
-// @match        https://10.0.0.195/*
+// @match        http://10.0.0.120/*
+// @match        https://10.0.0.120/*
 // @run-at       document-idle
 // @grant        none
 // @downloadURL  https://raw.githubusercontent.com/tfindleton/userscripts/refs/heads/main/jetkvm/native-size-ui-tweaks.js
@@ -12,7 +12,7 @@
 // ==/UserScript==
 
 /*
- * Tailored to the JetKVM DOM supplied from http://10.0.0.195/.
+ * Tailored to the JetKVM DOM supplied from http://10.0.0.120/.
  *
  * 1:1 maps each source-video pixel to one physical display pixel when
  * space allows. On a high-DPI display, this requires accounting for
